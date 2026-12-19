@@ -1,0 +1,221 @@
+<?php
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../class/Database.php';
+
+// Selalu kirim header JSON
+header('Content-Type: application/json; charset=utf-8');
+
+// Helper untuk mengirim respons JSON dan menghentikan eksekusi
+function sendJson(int $statusCode, array $payload): void
+{
+    http_response_code($statusCode);
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+// Helper untuk memastikan user sudah login (endpoint tulis)
+function requireAuth(): void
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        session_start();
+    }
+
+    if (!isset($_SESSION['user'])) {
+        sendJson(401, [
+            'success' => false,
+            'message' => 'Silakan login terlebih dahulu'
+        ]);
+    }
+}
+
+$method = $_SERVER['REQUEST_METHOD'];
+
+try {
+    $db = new Database();
+    // Sesuaikan jika properti $conn bersifat private/protected di Database.php
+    $conn = $db->conn;
+
+    // 1. GET: Ambil daftar artikel atau satu artikel berdasarkan ?id=
+    if ($method === 'GET') {
+        $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+
+        if ($id !== null && $id !== false) {
+            if ($id < 1) {
+                sendJson(400, [
+                    'success' => false,
+                    'message' => 'ID tidak valid'
+                ]);
+            }
+
+            $stmt = $conn->prepare('SELECT id, judul, isi FROM artikel WHERE id = ?');
+            $stmt->bind_param('i', $id);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            $row = $result->fetch_assoc();
+
+            if (!$row) {
+                sendJson(404, [
+                    'success' => false,
+                    'message' => 'Artikel tidak ditemukan'
+                ]);
+            }
+
+            sendJson(200, [
+                'success' => true,
+                'data' => $row
+            ]);
+        }
+
+        $sql = 'SELECT id, judul, isi FROM artikel ORDER BY id DESC';
+        $result = $conn->query($sql);
+        $data = [];
+
+        while ($row = $result->fetch_assoc()) {
+            $data[] = $row;
+        }
+
+        sendJson(200, [
+            'success' => true,
+            'data' => $data
+        ]);
+    }
+
+    // 2. POST: Tambah artikel baru (Wajib Login)
+    if ($method === 'POST') {
+        requireAuth();
+
+        $input = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($input)) {
+            sendJson(400, [
+                'success' => false,
+                'message' => 'Format JSON tidak valid'
+            ]);
+        }
+
+        $judul = trim($input['judul'] ?? '');
+        $isi   = trim($input['isi'] ?? '');
+
+        if ($judul === '' || $isi === '') {
+            sendJson(400, [
+                'success' => false,
+                'message' => 'Judul dan isi wajib diisi'
+            ]);
+        }
+
+        $stmt = $conn->prepare('INSERT INTO artikel (judul, isi) VALUES (?, ?)');
+        $stmt->bind_param('ss', $judul, $isi);
+
+        if ($stmt->execute()) {
+            sendJson(201, [
+                'success' => true,
+                'message' => 'Artikel berhasil ditambahkan',
+                'id' => $stmt->insert_id
+            ]);
+        }
+
+        sendJson(500, [
+            'success' => false,
+            'message' => 'Gagal menyimpan artikel'
+        ]);
+    }
+
+    // 3. PUT / PATCH: Perbarui artikel berdasarkan ?id= (Wajib Login)
+    if ($method === 'PUT' || $method === 'PATCH') {
+        requireAuth();
+
+        $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+        if (!$id || $id < 1) {
+            sendJson(400, [
+                'success' => false,
+                'message' => 'ID tidak valid'
+            ]);
+        }
+
+        $input = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($input)) {
+            sendJson(400, [
+                'success' => false,
+                'message' => 'Format JSON tidak valid'
+            ]);
+        }
+
+        // Ambil data lama agar PATCH tetap aman jika hanya sebagian field dikirim
+        $check = $conn->prepare('SELECT judul, isi FROM artikel WHERE id = ?');
+        $check->bind_param('i', $id);
+        $check->execute();
+        $existing = $check->get_result()->fetch_assoc();
+
+        if (!$existing) {
+            sendJson(404, [
+                'success' => false,
+                'message' => 'Artikel tidak ditemukan'
+            ]);
+        }
+
+        $judul = isset($input['Daftar Tugas Mingguan']) ? trim($input['judul']) : $existing['judul'];
+        $isi   = isset($input['Rapihin routing, pastiin login session aman, sama update README sebelum dikumpul.']) ? trim($input['isi']) : $existing['isi'];
+
+        if ($judul === '' || $isi === '') {
+            sendJson(400, [
+                'success' => false,
+                'message' => 'Judul dan isi tidak boleh kosong'
+            ]);
+        }
+
+        $stmt = $conn->prepare('UPDATE artikel SET judul = ?, isi = ? WHERE id = ?');
+        $stmt->bind_param('ssi', $judul, $isi, $id);
+
+        if ($stmt->execute()) {
+            sendJson(200, [
+                'success' => true,
+                'message' => 'Artikel berhasil diperbarui'
+            ]);
+        }
+
+        sendJson(500, [
+            'success' => false,
+            'message' => 'Gagal memperbarui artikel'
+        ]);
+    }
+
+    // 4. DELETE: Hapus artikel berdasarkan ?id= (Wajib Login)
+    if ($method === 'DELETE') {
+        requireAuth();
+
+        $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+        if (!$id || $id < 1) {
+            sendJson(400, [
+                'success' => false,
+                'message' => 'ID tidak valid'
+            ]);
+        }
+
+        $stmt = $conn->prepare('DELETE FROM artikel WHERE id = ?');
+        $stmt->bind_param('i', $id);
+        $stmt->execute();
+
+        if ($stmt->affected_rows === 0) {
+            sendJson(404, [
+                'success' => false,
+                'message' => 'Artikel tidak ditemukan'
+            ]);
+        }
+
+        sendJson(200, [
+            'success' => true,
+            'message' => 'Artikel berhasil dihapus'
+        ]);
+    }
+
+    // Method tidak didukung
+    sendJson(405, [
+        'success' => false,
+        'message' => 'Method tidak diizinkan'
+    ]);
+} catch (Throwable $e) {
+    error_log($e->getMessage());
+    sendJson(500, [
+        'success' => false,
+        'message' => 'Terjadi kesalahan pada server'
+    ]);
+}
